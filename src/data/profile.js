@@ -99,6 +99,7 @@ export const projects = [
     thumb: 'daypilot.jpg',
     glyph: '◷',
     links: [
+      { label: 'Live', url: 'https://daypilot-840267766274.us-central1.run.app/' },
       { label: 'Demo', url: 'https://www.youtube.com/watch?v=NF6q8QUmsBw&t=10s' },
       { label: 'GitHub', url: 'https://github.com/hoo01/Daypilot' },
     ],
