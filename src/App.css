@@ -2112,6 +2112,12 @@ main h2 {
   border-color: var(--accent);
 }
 
+.tw-mic-note {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .tw-mic:disabled {
   opacity: 0.4;
   cursor: default;

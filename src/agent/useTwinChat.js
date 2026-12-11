@@ -13,6 +13,26 @@ const readyAvatar = (speaker) => (speaker?.current?.ready ? speaker.current : nu
 const SpeechRecognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
 const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window;
 const VOICE_WAIT = 8000; // longest a sentence's voice may take to arrive; after that the browser says it
+// What went wrong with the mic, said in the panel instead of the button just going dark.
+const BLOCKED = 'Microphone blocked. Allow it for this site, then tap the mic.';
+const NO_VOICE_INPUT = "Voice input doesn't work in this browser. Try Chrome, Edge or Safari, or type.";
+const MIC_ERRORS = {
+  'not-allowed': BLOCKED,
+  'service-not-allowed': BLOCKED,
+  'audio-capture': 'No microphone found. Check it is plugged in and allowed for your browser.',
+  network: NO_VOICE_INPUT,
+  'no-speech': "I didn't hear anything. Tap the mic and try again.",
+  'language-not-supported': NO_VOICE_INPUT,
+};
+
+// iOS Safari won't record while the audio session is 'playback' (what conversation mode sets for the voice),
+// so the session switches to 'play-and-record' while the mic is open and back when it closes.
+function setSession(type) {
+  try {
+    if (navigator.audioSession && type) navigator.audioSession.type = type;
+  } catch {}
+}
+
 const reduceMotion =
   typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -53,6 +73,7 @@ export default function useTwinChat({ speaker } = {}) {
   const [input, setInput] = useState('');
   const [voice, setVoice] = useState(false);
   const [listening, setListening] = useState(false);
+  const [micNote, setMicNote] = useState('');
   const [followups, setFollowups] = useState(suggestedQuestions);
   const recognition = useRef(null);
   const speaking = useRef(false);
@@ -278,7 +299,14 @@ export default function useTwinChat({ speaker } = {}) {
     (question) => {
       const q = question.trim();
       if (!q) return;
+      // sending closes the mic, and nothing it was still hearing lands in the emptied input
+      const r = recognition.current;
+      if (r) {
+        r.onresult = null;
+        r.abort();
+      }
       setInput('');
+      setMicNote('');
       // a tap on a question is a gesture too: wake the voice up again if iOS put it to sleep meanwhile
       if (voice) wake(peekContext());
       if (phase !== 'idle') {
@@ -317,30 +345,60 @@ export default function useTwinChat({ speaker } = {}) {
     setFollowups(pickFollowups([...asked, ...followups], current?.topic));
   };
 
+  // ---- asking by voice (the browser's speech recognition) -----------------------------------------
+  // What is heard is written into the input as it is said, after anything already there. Nothing is sent until
+  // the visitor presses Send, so a long question with pauses in it stays one question.
   const listen = () => {
-    if (!SpeechRecognition) return;
-    if (listening) {
-      recognition.current?.stop();
+    if (!SpeechRecognition) {
+      setMicNote(NO_VOICE_INPUT);
       return;
     }
+    if (recognition.current) {
+      recognition.current.stop();
+      return;
+    }
+    // the twin stops talking when the visitor starts, so the mic hears them and not her
+    if (phase === 'talking' || phase === 'gap') skip();
+    setMicNote('');
+    const before = navigator.audioSession?.type;
+    setSession('play-and-record');
     const r = new SpeechRecognition();
     r.lang = navigator.language || 'en-US';
-    r.interimResults = false;
-    r.onresult = (e) => ask(e.results[0][0].transcript);
-    r.onend = () => setListening(false);
-    r.onerror = () => setListening(false);
+    r.interimResults = true;
+    r.continuous = true; // keeps listening through pauses until the visitor sends or taps the mic
+    const typed = input.trim() ? `${input.trim()} ` : '';
+    r.onresult = (e) => setInput(typed + Array.from(e.results, (x) => x[0].transcript).join(''));
+    r.onerror = (e) => {
+      if (e.error !== 'aborted') setMicNote(MIC_ERRORS[e.error] || `Voice input stopped (${e.error}). Try typing.`);
+    };
+    r.onend = () => {
+      recognition.current = null;
+      setListening(false);
+      setSession(before);
+    };
     recognition.current = r;
     setListening(true);
-    r.start();
+    try {
+      r.start();
+    } catch {
+      recognition.current = null;
+      setListening(false);
+      setSession(before);
+      setMicNote(NO_VOICE_INPUT);
+    }
   };
 
-  // hands-free: after an answer, listen for the next question
+  // conversation mode is hands-free: once an answer is over, the twin listens for the next question
   useEffect(() => {
-    if (phase !== 'idle' || !voice || !avatar() || !answers.length || queue.length) return;
-    listen();
+    if (phase !== 'idle' || !voice || !answers.length || queue.length || recognition.current) return undefined;
+    const id = setTimeout(listen, reduceMotion ? 0 : 600); // after the closing squelch, so the mic doesn't hear it
+    return () => clearTimeout(id);
     // only when an answer ends, not when the mic stops
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
+
+  // the mic closes when the page does
+  useEffect(() => () => recognition.current?.abort(), []);
 
   // what the panel shows: every exchange so far, the active one partly revealed
   const exchanges = answers.map((a, i) => {
@@ -368,12 +426,17 @@ export default function useTwinChat({ speaker } = {}) {
     followups,
     shuffleFollowups,
     voice,
+    // turning conversation mode on opens the mic in the same tap (Safari asks for the mic only inside a tap)
     toggleVoice: () => {
-      if (!voice) unlockAudio();
+      if (!voice) {
+        unlockAudio();
+        if (phase === 'idle' && !recognition.current) listen();
+      } else recognition.current?.abort();
       setVoice((v) => !v);
     },
     listening,
     listen,
+    micNote,
     canListen: Boolean(SpeechRecognition),
   };
 }
